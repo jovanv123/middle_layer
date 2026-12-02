@@ -1,0 +1,14 @@
+---
+# Google C++ style, 100 columns (same line length as ROS 2).
+Language: Cpp
+BasedOnStyle: Google
+ColumnLimit: 100
+AccessModifierOffset: -1
+DerivePointerAlignment: false
+PointerAlignment: Left
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+KeepEmptyLinesAtTheStartOfBlocks: false
+ReflowComments: false
+...

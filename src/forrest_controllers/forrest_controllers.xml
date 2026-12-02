@@ -1,0 +1,7 @@
+<library path="forrest_controllers">
+  <class name="forrest_controllers/PolicyController"
+         type="forrest_controllers::PolicyController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Runs the locomotion policy at 50 Hz and writes joint position targets (PD runs in the drives).</description>
+  </class>
+</library>

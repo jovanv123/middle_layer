@@ -1,0 +1,95 @@
+<!--
+  EXAMPLE: how to label sensors and actuators for ros2_control in forrest.urdf.
+  Paste a block like this into forrest.urdf just before </robot>, then finish the TODOs.
+
+  The names here are the "addresses" everything else uses:
+    <joint name="X"> + <command_interface name="position"/>  ->  "X/position"  (controller writes)
+    <joint name="X"> + <state_interface name="velocity"/>    ->  "X/velocity"  (controller reads)
+    <sensor name="imu"> + <state_interface name="orientation.w"/> -> "imu/orientation.w"
+  Joint names MUST match the <joint name="..."> elements in the URDF above, character for character.
+-->
+<ros2_control name="forrest" type="system">
+
+  <!-- Which plugin fills these interfaces. Start with the mock; swap to the real one later. -->
+  <hardware>
+    <plugin>mock_components/GenericSystem</plugin>
+    <!-- <plugin>forrest_hardware/ForrestSystem</plugin> -->
+    <!-- Hardware-wide settings, read in ForrestSystem::on_init via info.hardware_parameters: -->
+    <!-- <param name="bus_type">loopback</param> -->
+  </hardware>
+
+  <!-- ===== 1. ACTUATED joint (one of the 8 in ACTION_JOINTS) ==============================
+       command: position target -> drive does the PD
+       state:   measured position + velocity (both go into the observation) -->
+  <joint name="l0_acetabulofemoral_roll">
+    <command_interface name="position">
+      <!-- Optional: limits ros2_control enforces on the command [rad]. Use the real joint limits. -->
+      <param name="min">-0.5</param>
+      <param name="max">0.5</param>
+    </command_interface>
+    <state_interface name="position">
+      <!-- Mock only: the value the mock starts at. Ignored by real hardware. -->
+      <param name="initial_value">0.0</param>
+    </state_interface>
+    <state_interface name="velocity"/>
+  </joint>
+
+  <!-- TODO: the other 7 actuated joints, same pattern:
+       l1_acetabulofemoral_lateral, l2_pseudo_acetabulofemoral_flexion,
+       r0_acetabulofemoral_roll, r1_acetabulofemoral_lateral, r2_pseudo_acetabulofemoral_flexion,
+       l8_knee_flexor, r8_knee_flexor
+       (l1/l2 and r1/r2 are driven through the hip differential: still label them as JOINTS here.
+        The joint <-> motor conversion happens inside ForrestSystem, not in the URDF.) -->
+
+
+  <!-- ===== 2. PASSIVE but OBSERVED joint (in the policy's 20 obs joints) ==================
+       No command_interface: nothing drives it. State only, IF it has an encoder.
+       Open question 20 in forrest_hardware_questions.pdf: do j3-j6 have encoders? -->
+  <joint name="l3f_femorotibial_front">
+    <state_interface name="position"/>
+    <state_interface name="velocity"/>
+  </joint>
+
+  <!-- TODO: the other passive obs joints, once you've confirmed the exact 20-joint list
+       (print env.obs_joint_names from the training run that produced policy.onnx):
+       l3b_femorotibial_back, l4f_intertarsal_front, l5_metatarsophalangeal, l6_interphalangeal,
+       lp1_pantograph (prismatic: position in m, velocity in m/s), and the same for r*.
+       Do NOT add: *4p_intertarsal_pulley, *4b_intertarsal_back, virtual_*_anchor (not observed). -->
+
+
+  <!-- ===== 3. IMU (a sensor, not a joint) ==================================================
+       Interface names follow the ros2_control convention, so the standard
+       imu_sensor_broadcaster can publish them as sensor_msgs/Imu for free.
+       Feeds the observation: angular_velocity -> obs[3:6], orientation -> projected gravity obs[6:9]. -->
+  <sensor name="imu">
+    <state_interface name="orientation.x"/>
+    <state_interface name="orientation.y"/>
+    <state_interface name="orientation.z"/>
+    <state_interface name="orientation.w"/>
+    <state_interface name="angular_velocity.x"/>
+    <state_interface name="angular_velocity.y"/>
+    <state_interface name="angular_velocity.z"/>
+    <state_interface name="linear_acceleration.x"/>
+    <state_interface name="linear_acceleration.y"/>
+    <state_interface name="linear_acceleration.z"/>
+    <!-- The link the IMU is bolted to. TODO: add an imu_link with a fixed joint to
+         base_assy_v2_1 at the real mounting pose (open question 18), then use it here. -->
+    <param name="frame_id">base_assy_v2_1</param>
+  </sensor>
+
+
+  <!-- ===== 4. FOOT CONTACTS (only if the robot has contact sensors; open question 22) =======
+       Custom interface name; your controller just asks for "foot_l/contact". -->
+  <!--
+  <sensor name="foot_l">
+    <state_interface name="contact"/>
+  </sensor>
+  <sensor name="foot_r">
+    <state_interface name="contact"/>
+  </sensor>
+  -->
+
+  <!-- NOT here: torso linear velocity (obs[0:3]). No sensor measures it directly; it comes
+       from a state estimator, which is software (in the controller or its own node). -->
+
+</ros2_control>

@@ -1,0 +1,67 @@
+
+controller_manager:
+  ros__parameters:
+    update_rate: 50  
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    imu_sensor_broadcaster:
+      type: imu_sensor_broadcaster/IMUSensorBroadcaster
+    policy_controller:
+      type: forrest_controllers/PolicyController
+
+imu_sensor_broadcaster:
+  ros__parameters:
+    sensor_name: imu                # <sensor name="imu"> in forrest.urdf
+    frame_id: base_assy_v2_1        # TODO: imu_link once the mounting pose is known
+
+policy_controller:
+  ros__parameters:
+    # 8 actuated joints, policy output order (ACTION_JOINTS in env.py)
+    joints:
+      - l0_acetabulofemoral_roll
+      - l1_acetabulofemoral_lateral
+      - l2_pseudo_acetabulofemoral_flexion
+      - r0_acetabulofemoral_roll
+      - r1_acetabulofemoral_lateral
+      - r2_pseudo_acetabulofemoral_flexion
+      - l8_knee_flexor
+      - r8_knee_flexor
+
+    # 20 observed joints, policy input order (= MuJoCo model order in env.py)
+    obs_joints:
+      - r0_acetabulofemoral_roll
+      - r1_acetabulofemoral_lateral
+      - r2_pseudo_acetabulofemoral_flexion
+      - r3f_femorotibial_front
+      - r4f_intertarsal_front
+      - r5_metatarsophalangeal
+      - r6_interphalangeal
+      - r3b_femorotibial_back
+      - rp1_pantograph
+      - r8_knee_flexor
+      - l0_acetabulofemoral_roll
+      - l1_acetabulofemoral_lateral
+      - l2_pseudo_acetabulofemoral_flexion
+      - l3f_femorotibial_front
+      - l4f_intertarsal_front
+      - l5_metatarsophalangeal
+      - l6_interphalangeal
+      - l3b_femorotibial_back
+      - lp1_pantograph
+      - l8_knee_flexor
+
+    model_path: "package://forrest_core/models/policy.onnx"   # or an absolute path
+
+    default_pos:  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # [rad] sim start pose
+    action_scale: [0.261799, 0.174533, 0.785398,             # roll 15 deg, lateral 10, flexion 45
+                   0.261799, 0.174533, 0.785398,
+                   3.543018, 3.543018]                       # knee flexor 203 deg
+    action_clip: 3.0   # TODO: your choice. The sim did NOT clip; this is a robot-side safety cap.
+
+    obs_joint_offset: [0.0, 0.0, 0.0, 0.0, 0.0, -0.347321, 0.436332, 0.0, 0.0, 0.0,
+                       0.0, 0.0, 0.0, 0.0, 0.0, -0.347321, 0.436332, 0.0, 0.0, 0.0]
+
+    gait_freq_base_hz: 0.8
+    gait_freq_per_mps: 0.15
+

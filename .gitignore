@@ -1,0 +1,14 @@
+# colcon
+build/
+install/
+log/
+
+# ONNX Runtime, installed by tools/install_onnxruntime.sh
+third_party/
+
+# superseded policies
+models/old/
+
+__pycache__/
+*.pyc
+.vscode/

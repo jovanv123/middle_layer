@@ -1,0 +1,9 @@
+<!-- pluginlib manifest: tells the controller_manager which class to load when the URDF says
+     <plugin>forrest_hardware/ForrestSystem</plugin>. Exported in CMakeLists.txt. -->
+<library path="forrest_hardware">
+  <class name="forrest_hardware/ForrestSystem"
+         type="forrest_hardware::ForrestSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>Forrest biped hardware interface.</description>
+  </class>
+</library>
