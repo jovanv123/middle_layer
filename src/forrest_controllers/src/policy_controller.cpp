@@ -28,8 +28,6 @@ using controller_interface::return_type;
 
 namespace {
 
-// "package://<pkg>/<rel>" -> <share dir of pkg>/<rel>; anything else is returned unchanged.
-// Throws if the package is not found.
 std::string resolve_package_path(const std::string& path) {
   const std::string prefix = "package://";
   if (path.rfind(prefix, 0) != 0) {

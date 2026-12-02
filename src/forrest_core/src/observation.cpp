@@ -3,31 +3,33 @@
 
 #include "forrest_core/observation.hpp"
 
+#include <cmath>
+
 namespace forrest_core {
 
 GaitClock::GaitClock(double freq_base_hz, double freq_per_mps)
     : freq_base_hz_(freq_base_hz), freq_per_mps_(freq_per_mps) {}
 
 void GaitClock::reset(double phase) {
-  // TODO: wrap into [0, 1)
-  phase_ = phase;
+  phase_ = std::fmod(phase, 1.0);
+  if (phase_ < 0.0)
+    phase_ += 1.0;
 }
 
 double GaitClock::frequency(const Command& cmd) const {
-  // TODO: env.py _gait_params(): f = base + per_mps * |(vx, vy)|
-  (void)cmd;
-  return freq_base_hz_;
+  const double speed = std::hypot(cmd.vx, cmd.vy);
+
+  return freq_base_hz_ + freq_per_mps_ * speed;
 }
 
 void GaitClock::step(double dt, const Command& cmd) {
-  // TODO
-  (void)dt;
-  (void)cmd;
+  phase_ += dt * frequency(cmd);
+  phase_ = std::fmod(phase_, 1.0);
 }
 
 std::array<float, 2> GaitClock::sin_cos() const {
-  // TODO
-  return {0.0f, 1.0f};
+  const double a = 2.0 * M_PI * phase_;
+  return {static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a))};
 }
 
 namespace {
@@ -35,6 +37,10 @@ namespace {
 void put(Observation& obs, std::size_t offset, const auto& value) {
   for (std::size_t i = 0; i < value.size(); ++i)
     obs[offset + i] = static_cast<float>(value[i]);
+}
+
+Vec3 cross(const Vec3& a, const Vec3& b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 
 }  // namespace
@@ -70,12 +76,15 @@ Observation ObservationBuilder::build(const RobotState& state, const Command& cm
 }
 
 Vec3 projected_gravity(double qw, double qx, double qy, double qz) {
-  // TODO: g_body = R(q)^T * (0, 0, -1)
-  (void)qw;
-  (void)qx;
-  (void)qy;
-  (void)qz;
-  return {0.0, 0.0, -1.0};
+
+  // Function that calculates the robots tilt relative to gravity in the body frame. 
+  // (basically just normal roll and pitch)
+  const Vec3 v{0.0, 0.0, -1.0};
+  const Vec3 u{qx, qy, qz};
+  const Vec3 c = cross(u, v);
+  const Vec3 t{2.0 * c[0], 2.0 * c[1], 2.0 * c[2]};
+  const Vec3 ut = cross(u, t);
+  return {v[0] - qw * t[0] + ut[0], v[1] - qw * t[1] + ut[1], v[2] - qw * t[2] + ut[2]};
 }
 
 }  // namespace forrest_core
