@@ -39,7 +39,8 @@ def launch_setup(context):
                "--env-cfg-dir", LaunchConfiguration("sim_env_cfg_dir").perform(context)]
         if is_true(context, "headless"):
             cmd.append("--headless")
-        cmd += ["--cmd-vx", LaunchConfiguration("cmd_vx").perform(context)]
+        cmd += ["--cmd-vx", LaunchConfiguration("cmd_vx").perform(context),
+                "--sensor-noise", LaunchConfiguration("sensor_noise").perform(context)]
         if sim_time:
             cmd.append("--publish-clock")
         actions.append(ExecuteProcess(cmd=cmd, output="screen", name="sim_bridge"))
@@ -65,6 +66,8 @@ def generate_launch_description():
         DeclareLaunchArgument("headless", default_value="false", description="sim without the viewer"),
         DeclareLaunchArgument("sim_time", default_value="true",
                               description="sim: run the controller manager on the simulator's /clock"),
+        DeclareLaunchArgument("sensor_noise", default_value="0.0",
+                              description="sim: sensor noise, multiple of the training levels (1.0 = as trained)"),
         DeclareLaunchArgument("cmd_vx", default_value="0.0", description="sim: initial forward speed command [m/s]"),
         DeclareLaunchArgument("ground_truth_estimate", default_value="false",
                               description="sim: feed the true body velocity and foot contacts to the controller"),

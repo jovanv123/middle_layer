@@ -1,11 +1,5 @@
 #pragma once
-// ros2_control hardware plugin for the MuJoCo simulation (scripts/sim_bridge.py).
-//   read():  latest <prefix>/joint_states and <prefix>/imu  ->  state interfaces
-//            (+ <prefix>/ground_truth/base_twist and foot_contacts -> linear_velocity.*, contact.*
-//             if the URDF param ground_truth_estimate is true; else those stay 0)
-//   write(): position command interfaces                    ->  <prefix>/joint_commands
-// It runs its own node and executor thread, so the topics are served independently of the
-// controller manager's loop.
+// ros2_control hardware plugin for the MuJoCo simulation: talks to scripts/sim_bridge.py over topics.
 
 #include <array>
 #include <cstddef>
@@ -33,8 +27,6 @@ class SimSystem : public hardware_interface::SystemInterface {
       const hardware_interface::HardwareComponentInterfaceParams& params) override;
   hardware_interface::CallbackReturn on_configure(
       const rclcpp_lifecycle::State& previous_state) override;
-  // Waits (up to the state_timeout_s URDF param) until the simulator has sent joint and IMU data,
-  // so the controllers never start on NaN states.
   hardware_interface::CallbackReturn on_activate(
       const rclcpp_lifecycle::State& previous_state) override;
 
@@ -45,12 +37,10 @@ class SimSystem : public hardware_interface::SystemInterface {
 
  private:
   static constexpr std::size_t kMaxJoints = 64;
-  // Index into SimState::sensor for each sensor interface: orientation x,y,z,w, angular_velocity
-  // x,y,z, linear_acceleration x,y,z, linear_velocity x,y,z, contact left,right.
   static constexpr std::size_t kSensorValues = 15;
 
   struct SimState {
-    std::array<double, kMaxJoints> q{};  // joint_names_ order
+    std::array<double, kMaxJoints> q{};
     std::array<double, kMaxJoints> qd{};
     std::array<double, kSensorValues> sensor{};
     bool joints_valid = false;
@@ -63,17 +53,17 @@ class SimSystem : public hardware_interface::SystemInterface {
   void on_foot_contacts(const std_msgs::msg::Float64MultiArray& msg);
 
   // From the URDF <ros2_control> block
-  std::vector<std::string> joint_names_;  // joints with state interfaces
-  std::vector<std::string> pos_names_;    // "<joint>/position"
-  std::vector<std::string> vel_names_;    // "<joint>/velocity"
-  std::vector<std::string> cmd_joints_;   // joints with a position command
-  std::vector<std::string> cmd_names_;    // "<joint>/position"
-  std::vector<std::pair<std::string, std::size_t>>
-      sensor_ifaces_;  // full name -> SimState::sensor index
+  std::vector<std::string> joint_names_;
+  std::vector<std::string> pos_names_;
+  std::vector<std::string> vel_names_;
+  std::vector<std::string> cmd_joints_;
+  std::vector<std::string> cmd_names_;
+  std::vector<std::pair<std::string, std::size_t>> sensor_ifaces_;
   std::string topic_prefix_ = "/forrest_sim";
   double state_timeout_s_ = 120.0;
   bool ground_truth_estimate_ = false;
 
+  // ROS side
   rclcpp::Node::SharedPtr node_;
   rclcpp::executors::SingleThreadedExecutor::SharedPtr executor_;
   std::thread spin_thread_;
@@ -83,9 +73,10 @@ class SimSystem : public hardware_interface::SystemInterface {
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr contacts_sub_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr cmd_pub_;
 
-  realtime_tools::RealtimeThreadSafeBox<SimState> latest_;  // written by the subscriptions
-  SimState state_;                                          // copy used in read()
-  sensor_msgs::msg::JointState cmd_msg_;                    // preallocated for write()
+  // Runtime state
+  realtime_tools::RealtimeThreadSafeBox<SimState> latest_;
+  SimState state_;
+  sensor_msgs::msg::JointState cmd_msg_;
 };
 
 }  // namespace forrest_sim

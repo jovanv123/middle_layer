@@ -9,8 +9,15 @@ Topics (prefix --topic-prefix, default /forrest_sim):
   <prefix>/joint_states        out  sensor_msgs/JointState   the 20 observed joints (position, velocity)
   <prefix>/imu                 out  sensor_msgs/Imu          torso orientation + body-frame angular velocity
   <prefix>/joint_commands      in   sensor_msgs/JointState   position targets for the 8 actuated joints
-  <prefix>/ground_truth/base_twist     out  geometry_msgs/TwistStamped  body-frame linear/angular velocity
-  <prefix>/ground_truth/foot_contacts  out  std_msgs/Float64MultiArray  [left, right] 1.0 = contact
+  <prefix>/base_twist          out  geometry_msgs/TwistStamped  body-frame velocity  } "sensor" side of the
+  <prefix>/foot_contacts       out  std_msgs/Float64MultiArray  [left, right]        } base_state (noisy)
+  <prefix>/ground_truth/base_twist     out  geometry_msgs/TwistStamped  same, always exact (for comparison)
+  <prefix>/ground_truth/foot_contacts  out  std_msgs/Float64MultiArray  same, always exact
+
+Sensor noise (--sensor-noise SCALE, 0 = exact, 1 = the training levels from env_cfg.json), uniform like
+training: joint pos +-joint_pos_noise, joint vel +-joint_vel_noise, gyro +-ang_vel_noise, orientation tilted
+so gravity moves ~+-gravity_noise, body velocity +-lin_vel_noise plus a bias +-lin_vel_bias drawn at every
+reset, contacts flipped with probability contact_flip_prob. ground_truth/* never gets noise.
   <controller>/event           in+out  std_msgs/String       operator events (keys below publish them)
   <controller>/cmd_vel         out  geometry_msgs/Twist      velocity command (arrow keys)
   /clock                       out  rosgraph_msgs/Clock      sim time, +dt per loop (only with --publish-clock);
@@ -38,6 +45,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.executors import SingleThreadedExecutor
@@ -75,6 +83,48 @@ def make_env(cfg_dir: Path) -> ForrestEnv:
     return ForrestEnv(cfg, device="cpu")
 
 
+class SensorNoise:
+    """Training-style observation noise (ForrestEnv._observations), scaled by `scale`."""
+
+    def __init__(self, cfg, scale: float, seed: int | None = None) -> None:
+        self.c, self.scale = cfg, scale
+        self.rng = np.random.default_rng(seed)
+        self.lin_bias = np.zeros(3)
+        self.reset()
+
+    def u(self, x, s: float) -> np.ndarray:
+        x = np.asarray(x, dtype=float)
+        return x + self.rng.uniform(-1.0, 1.0, x.shape) * s * self.scale
+
+    def reset(self) -> None:
+        """New velocity bias, like at every training episode."""
+        self.lin_bias = self.rng.uniform(-1.0, 1.0, 3) * self.c.lin_vel_bias * self.scale
+
+    def joints(self, q, qd):
+        return self.u(q, self.c.joint_pos_noise), self.u(qd, self.c.joint_vel_noise)
+
+    def gyro(self, w):
+        return self.u(w, self.c.ang_vel_noise)
+
+    def lin_vel(self, v):
+        return self.u(v, self.c.lin_vel_noise) + self.lin_bias
+
+    def orientation(self, wxyz):
+        """Tilt by a small random rotation (body frame): projected gravity moves by about +-gravity_noise."""
+        phi = self.rng.uniform(-1.0, 1.0, 3) * self.c.gravity_noise * self.scale
+        a = float(np.linalg.norm(phi))
+        if a < 1e-12:
+            return np.asarray(wxyz, dtype=float)
+        dw, dv = math.cos(a / 2), math.sin(a / 2) * phi / a
+        w, v = wxyz[0], np.asarray(wxyz[1:], dtype=float)
+        q = np.concatenate([[w * dw - v @ dv], w * dv + dw * v + np.cross(v, dv)])
+        return q / np.linalg.norm(q)
+
+    def contacts(self, c):
+        flip = self.rng.uniform(0.0, 1.0, len(c)) < min(1.0, self.c.contact_flip_prob * self.scale)
+        return [float((ci > 0.5) ^ f) for ci, f in zip(c, flip)]
+
+
 class Bridge:
     def __init__(self, args: argparse.Namespace) -> None:
         self.env = make_env(Path(args.env_cfg_dir))
@@ -95,6 +145,14 @@ class Bridge:
         self.pub_imu = self.node.create_publisher(Imu, f"{p}/imu", qos_profile_sensor_data)
         self.pub_twist = self.node.create_publisher(TwistStamped, f"{p}/ground_truth/base_twist", 10)
         self.pub_contacts = self.node.create_publisher(Float64MultiArray, f"{p}/ground_truth/foot_contacts", 10)
+        self.pub_sensor_twist = self.node.create_publisher(TwistStamped, f"{p}/base_twist", 10)
+        self.pub_sensor_contacts = self.node.create_publisher(Float64MultiArray, f"{p}/foot_contacts", 10)
+        self.noise = SensorNoise(self.env.c, args.sensor_noise) if args.sensor_noise > 0 else None
+        if self.noise:
+            n = self.env.c
+            print(f"sensor noise x{args.sensor_noise:g} of training: joint pos {n.joint_pos_noise}, joint vel "
+                  f"{n.joint_vel_noise}, gyro {n.ang_vel_noise}, gravity {n.gravity_noise}, body vel "
+                  f"{n.lin_vel_noise} + bias {n.lin_vel_bias}, contact flip {n.contact_flip_prob}", flush=True)
         self.pub_event = self.node.create_publisher(String, f"{c}/event", 10)
         self.pub_cmd = self.node.create_publisher(Twist, f"{c}/cmd_vel", 10)
         self.pub_obs = self.node.create_publisher(Float32MultiArray, f"{p}/ground_truth/observation", 10)
@@ -169,6 +227,8 @@ class Bridge:
     def reset_robot(self) -> None:
         self.env._reset(torch.arange(1))
         self.place_at_start()
+        if self.noise:
+            self.noise.reset()
         with self.lock:
             self.targets = self.default_targets.clone()
             self.paused = True
@@ -199,17 +259,23 @@ class Bridge:
         quat, lin_b, ang_b, _ = env._base_state()
         q = sim.qpos[0, env.obs_qadr].tolist()
         qd = sim.qvel[0, env.obs_dadr].tolist()
+        quat_s, ang_s, lin_s = quat[0].tolist(), ang_b[0].tolist(), lin_b[0].tolist()  # what the sensors give
+        if self.noise:
+            q, qd = (v.tolist() for v in self.noise.joints(q, qd))
+            quat_s = self.noise.orientation(quat_s).tolist()
+            ang_s = self.noise.gyro(ang_s).tolist()
+            lin_s = self.noise.lin_vel(lin_s).tolist()
 
         js = JointState()
         js.header.stamp = stamp
         js.name, js.position, js.velocity = list(env.obs_joint_names), q, qd
         self.pub_joints.publish(js)
 
-        w, x, y, z = quat[0].tolist()
+        w, x, y, z = quat_s
         imu = Imu()
         imu.header.stamp, imu.header.frame_id = stamp, "base_assy_v2_1"
         imu.orientation.x, imu.orientation.y, imu.orientation.z, imu.orientation.w = x, y, z, w
-        imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = ang_b[0].tolist()
+        imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = ang_s
         self.pub_imu.publish(imu)
 
         tw = TwistStamped()
@@ -217,10 +283,17 @@ class Bridge:
         tw.twist.linear.x, tw.twist.linear.y, tw.twist.linear.z = lin_b[0].tolist()
         tw.twist.angular.x, tw.twist.angular.y, tw.twist.angular.z = ang_b[0].tolist()
         self.pub_twist.publish(tw)
+        tw_s = TwistStamped()
+        tw_s.header = tw.header
+        tw_s.twist.linear.x, tw_s.twist.linear.y, tw_s.twist.linear.z = lin_s
+        tw_s.twist.angular.x, tw_s.twist.angular.y, tw_s.twist.angular.z = ang_s
+        self.pub_sensor_twist.publish(tw_s)
 
         feet, base_contact = env._foot_contacts()
         contacts = Float64MultiArray(data=[float(v) for v in feet[0].tolist()])
         self.pub_contacts.publish(contacts)
+        c_s = contacts.data if not self.noise else self.noise.contacts(contacts.data)
+        self.pub_sensor_contacts.publish(Float64MultiArray(data=list(c_s)))
 
         # What the training env would observe in this state (its own clock and prev action aside).
         with self.lock:
@@ -247,6 +320,8 @@ def main() -> None:
     ap.add_argument("--start-running", action="store_true", help="don't wait for Start to run the physics")
     ap.add_argument("--publish-clock", action="store_true",
                     help="publish /clock (sim time) for nodes with use_sim_time")
+    ap.add_argument("--sensor-noise", type=float, default=0.0,
+                    help="sensor noise as a multiple of the training levels (0 = exact, 1 = as trained)")
     ap.add_argument("--cmd-vx", type=float, default=0.0, help="initial forward speed command [m/s]")
     args, _ = ap.parse_known_args()  # ignore the --ros-args that launch appends
 
@@ -301,7 +376,10 @@ def main() -> None:
     finally:
         executor.shutdown()
         spin_thread.join(timeout=2.0)
-        bridge.node.destroy_node()
+        try:
+            bridge.node.destroy_node()
+        except Exception:  # noqa: BLE001  (already torn down by the Ctrl+C handler)
+            pass
         rclpy.try_shutdown()
 
 

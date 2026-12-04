@@ -29,10 +29,12 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=15.0)
     ap.add_argument("--cmd-vx", type=float, default=0.0)
     ap.add_argument("--ground-truth-estimate", action="store_true")
+    ap.add_argument("--sensor-noise", type=float, default=0.0, help="multiple of the training noise levels")
     args = ap.parse_args()
 
     launch = ["ros2", "launch", "forrest_bringup", "forrest.launch.py", "sim:=true", "headless:=true",
-              f"cmd_vx:={args.cmd_vx}", f"ground_truth_estimate:={str(args.ground_truth_estimate).lower()}"]
+              f"cmd_vx:={args.cmd_vx}", f"ground_truth_estimate:={str(args.ground_truth_estimate).lower()}",
+              f"sensor_noise:={args.sensor_noise}"]
     log = open(os.environ.get("SIM_EXPERIMENT_LOG", "/dev/null"), "w")
     proc = subprocess.Popen(launch, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     rclpy.init()
@@ -64,7 +66,8 @@ def main() -> None:
             os.killpg(proc.pid, signal.SIGKILL)
 
     fall = next((t - t_start for t, o in ctl if o[8] > -0.5), None)
-    label = f"cmd {args.cmd_vx:.1f} m/s, {'TRUE velocity+contacts' if args.ground_truth_estimate else 'velocity+contacts = 0'}"
+    label = (f"cmd {args.cmd_vx:.1f} m/s, {'TRUE velocity+contacts' if args.ground_truth_estimate else 'velocity+contacts = 0'}"
+             f", noise x{args.sensor_noise:g}")
     if not ctl:
         print(f"{label}: no observation from the controller (did it reach Policy?)")
         sys.exit(1)
