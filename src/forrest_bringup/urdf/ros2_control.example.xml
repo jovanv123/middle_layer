@@ -1,6 +1,6 @@
 <!--
-  EXAMPLE: how to label sensors and actuators for ros2_control in forrest.urdf.
-  Paste a block like this into forrest.urdf just before </robot>, then finish the TODOs.
+  EXAMPLE: how to label sensors and actuators for ros2_control in forrest.urdf.xacro.
+  Paste a block like this into forrest.urdf.xacro just before </robot>, then finish the TODOs.
 
   The names here are the "addresses" everything else uses:
     <joint name="X"> + <command_interface name="position"/>  ->  "X/position"  (controller writes)

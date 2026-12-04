@@ -65,3 +65,7 @@ policy_controller:
     gait_freq_base_hz: 0.8
     gait_freq_per_mps: 0.15
 
+    # <sensor> names in the URDF <ros2_control> block
+    imu_sensor: imu                # orientation.xyzw, angular_velocity.xyz
+    base_state_sensor: base_state  # linear_velocity.xyz, contact.left/right
+

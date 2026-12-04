@@ -2,6 +2,7 @@
 
 Writes into middle_layer/models/:
   policy.onnx   input "obs" [1, 64] float32 -> output "actions" [1, 8] float32
+  env_cfg.json  the training env config of this policy (used by forrest_sim)
   golden.csv    obs_0..obs_63, act_0..act_7: PyTorch outputs for test observations.
                 The C++ golden test (forrest_core/test/test_policy.cpp) checks ONNX Runtime
                 reproduces them. This tests the NETWORK only, not the observation building.
@@ -14,6 +15,7 @@ Run with the monorepo venv:
 import argparse
 import csv
 import math
+import shutil
 from pathlib import Path
 
 import torch
@@ -70,7 +72,10 @@ def main() -> None:
         for o, a in zip(obs.tolist(), act.tolist()):
             w.writerow([repr(x) for x in o + a])
 
-    print(f"wrote {MODELS / 'policy.onnx'} and {MODELS / 'golden.csv'} ({args.rows} rows) from {args.policy_dir}")
+    # The training sim's config for this policy: forrest_sim simulates exactly this robot.
+    shutil.copy(args.policy_dir / "env_cfg.json", MODELS / "env_cfg.json")
+
+    print(f"wrote policy.onnx, golden.csv ({args.rows} rows) and env_cfg.json to {MODELS} from {args.policy_dir}")
 
 
 if __name__ == "__main__":

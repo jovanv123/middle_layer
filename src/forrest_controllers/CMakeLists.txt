@@ -14,6 +14,7 @@ find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(realtime_tools REQUIRED)
+find_package(std_msgs REQUIRED)
 
 add_library(forrest_controllers SHARED
   src/policy_controller.cpp
@@ -29,7 +30,8 @@ target_link_libraries(forrest_controllers PUBLIC
   rclcpp::rclcpp
   rclcpp_lifecycle::rclcpp_lifecycle
   realtime_tools::realtime_tools
-  ${geometry_msgs_TARGETS})
+  ${geometry_msgs_TARGETS}
+  ${std_msgs_TARGETS})
 
 pluginlib_export_plugin_description_file(controller_interface forrest_controllers.xml)
 
@@ -40,6 +42,6 @@ install(DIRECTORY include/ DESTINATION include)
 install(TARGETS forrest_controllers EXPORT export_forrest_controllers
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 ament_export_targets(export_forrest_controllers HAS_LIBRARY_TARGET)
-ament_export_dependencies(ament_index_cpp controller_interface forrest_core pluginlib rclcpp rclcpp_lifecycle realtime_tools)
+ament_export_dependencies(ament_index_cpp controller_interface forrest_core pluginlib rclcpp rclcpp_lifecycle realtime_tools std_msgs geometry_msgs)
 
 ament_package()

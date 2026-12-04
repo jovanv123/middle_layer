@@ -11,6 +11,6 @@ command: position) and do the conversion to and from the motors inside:
 are parameters until confirmed with the hardware team.
 
 Until this is implemented, the URDF uses `mock_components/GenericSystem` instead
-(see `forrest_bringup/urdf/forrest.urdf`).
+(see `forrest_bringup/urdf/forrest.urdf.xacro`).
 
 **Tests:** `test_transmission` (round trip is `DISABLED_` until `transmission.cpp` is implemented).

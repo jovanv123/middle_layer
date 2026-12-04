@@ -22,9 +22,11 @@ control in here.
 | [`forrest_core`](src/forrest_core) | Plain C++ library: observation layout, gait clock, ONNX Runtime policy wrapper. No ROS. |
 | [`forrest_hardware`](src/forrest_hardware) | ros2_control hardware plugin (bus ↔ joint space, hip differential). Work in progress. |
 | [`forrest_controllers`](src/forrest_controllers) | ros2_control controller that runs the policy, plus the safety state machine. |
+| [`forrest_sim`](src/forrest_sim) | MuJoCo simulation (the training simulator) with operator keys, as ros2_control hardware. |
 | [`forrest_bringup`](src/forrest_bringup) | URDF with the `<ros2_control>` labels, controller config, launch file. |
 
-Other folders: `models/` (the policy `policy.onnx` and its `golden.csv` test data),
+Other folders: `models/` (the policy `policy.onnx`, its `golden.csv` test data and the training
+env config `env_cfg.json`),
 `tools/` (ONNX Runtime installer, policy export script).
 
 ## Installation
@@ -64,8 +66,22 @@ ros2 control list_hardware_interfaces  # the 8 position commands: [claimed]
 ros2 topic echo /joint_states
 ```
 
-The policy controller starts in `Init` and holds the current pose. The policy only runs in
-`Policy` mode, which needs the state machine transitions (not implemented yet, see below).
+The policy controller starts in `Init` and holds the current pose. Send events to switch modes,
+e.g. `Start` (Init → Policy):
+
+```bash
+ros2 topic pub --once /policy_controller/event std_msgs/msg/String "data: Start"
+```
+
+### In MuJoCo
+
+```bash
+export FORREST_SIM_PYTHON=<python with forrest_mujoco>   # e.g. the monorepo venv
+ros2 launch forrest_bringup forrest.launch.py sim:=true
+```
+
+Runs the training simulator as the hardware, with operator keys in the viewer (`S` = Start,
+`Space` = EStop, arrows = speed command, ...). See [`forrest_sim`](src/forrest_sim).
 
 ## Updating the policy
 
@@ -74,19 +90,20 @@ The policy controller starts in `Init` and holds the current pose. The policy on
 colcon build --packages-select forrest_core   # installs the new models/policy.onnx
 ```
 
-`export_policy.py` writes `models/policy.onnx` and `models/golden.csv`; the `forrest_core` test
-checks that ONNX Runtime reproduces PyTorch's outputs.
+`export_policy.py` writes `models/policy.onnx`, `models/golden.csv` and `models/env_cfg.json`; the
+`forrest_core` test checks that ONNX Runtime reproduces PyTorch's outputs.
 
 ## Status
 
-Working: policy inference (golden test passes), observation building, controller lifecycle and
-interface wiring on mock hardware.
+Working: policy inference (golden test passes), observation building (gait clock, projected
+gravity), state machine with operator events and `cmd_vel`, the full loop in MuJoCo.
 
-Open (marked `TODO` in the code):
-- `GaitClock` and `projected_gravity` (`forrest_core/src/observation.cpp`)
-- state machine transition table, `cmd_vel` input, operator events (`forrest_controllers`)
+Open:
+- **torso linear velocity** (obs 0–2) has no estimator yet and is fed as 0, so the robot falls
+  within a few seconds. With the true velocity the same stack walks. See
+  [`POLICY_DEBUG.md`](POLICY_DEBUG.md).
+- Homing / Stand ramps (`forrest_controllers`), observation tests (`forrest_core`)
 - `ForrestSystem` and the hip transmission (`forrest_hardware`)
-- no sensor for torso linear velocity and foot contacts yet: they are fed as 0
 
 ## Code style
 

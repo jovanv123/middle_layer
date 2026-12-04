@@ -47,7 +47,8 @@ set_target_properties(forrest_core PROPERTIES
 
 install(DIRECTORY include/ DESTINATION include)
 # The policy ships with this package: package://forrest_core/models/policy.onnx
-install(FILES ../../models/policy.onnx DESTINATION share/${PROJECT_NAME}/models)
+# env_cfg.json: the training sim's config for this policy (used by forrest_sim).
+install(FILES ../../models/policy.onnx ../../models/env_cfg.json DESTINATION share/${PROJECT_NAME}/models)
 install(TARGETS forrest_core EXPORT export_forrest_core
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 ament_export_targets(export_forrest_core HAS_LIBRARY_TARGET)

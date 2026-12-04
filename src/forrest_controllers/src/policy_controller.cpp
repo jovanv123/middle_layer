@@ -40,6 +40,17 @@ std::string resolve_package_path(const std::string& path) {
   return ament_index_cpp::get_package_share_directory(pkg) + rel;
 }
 
+// "Start" -> Event::Start (names as in StateMachine::to_string). Relies on Reset being the last Event.
+std::optional<Event> parse_event(const std::string& name) {
+  for (int i = 0; i <= static_cast<int>(Event::Reset); ++i) {
+    const auto e = static_cast<Event>(i);
+    if (StateMachine::to_string(e) == name) {
+      return e;
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 InterfaceConfiguration PolicyController::command_interface_configuration() const {
@@ -61,13 +72,14 @@ InterfaceConfiguration PolicyController::state_interface_configuration() const {
     cfg.names.push_back(joint + "/velocity");
   }
 
-  cfg.names.push_back("imu/orientation.x");
-  cfg.names.push_back("imu/orientation.y");
-  cfg.names.push_back("imu/orientation.z");
-  cfg.names.push_back("imu/orientation.w");
-  cfg.names.push_back("imu/angular_velocity.x");
-  cfg.names.push_back("imu/angular_velocity.y");
-  cfg.names.push_back("imu/angular_velocity.z");
+  for (const char* name : {"orientation.x", "orientation.y", "orientation.z", "orientation.w",
+                           "angular_velocity.x", "angular_velocity.y", "angular_velocity.z"}) {
+    cfg.names.push_back(imu_sensor_ + "/" + name);
+  }
+  for (const char* name : {"linear_velocity.x", "linear_velocity.y", "linear_velocity.z",
+                           "contact.left", "contact.right"}) {
+    cfg.names.push_back(base_state_sensor_ + "/" + name);
+  }
 
   return cfg;
 }
@@ -83,6 +95,8 @@ CallbackReturn PolicyController::on_init() {
     auto_declare<double>("action_clip", 0.0);
     auto_declare<double>("gait_freq_base_hz", 0.0);
     auto_declare<double>("gait_freq_per_mps", 0.0);
+    auto_declare<std::string>("imu_sensor", "imu");
+    auto_declare<std::string>("base_state_sensor", "base_state");
 
   } catch (const std::exception& e) {
     RCLCPP_ERROR(get_node()->get_logger(), "on_init failed: %s", e.what());
@@ -127,6 +141,9 @@ CallbackReturn PolicyController::on_configure(const rclcpp_lifecycle::State&) {
       }
       action_to_obs_[k] = static_cast<std::size_t>(it - obs_joint_names_.begin());
     }
+
+    imu_sensor_ = param("imu_sensor").as_string();
+    base_state_sensor_ = param("base_state_sensor").as_string();
 
     model_path_ = param("model_path").as_string();
     if (model_path_.empty()) {
@@ -173,6 +190,28 @@ CallbackReturn PolicyController::on_configure(const rclcpp_lifecycle::State&) {
     obs_builder_ = std::make_unique<forrest_core::ObservationBuilder>(obs_joint_offset_);
     gait_clock_ = std::make_unique<forrest_core::GaitClock>(freq_base, freq_per_mps);
 
+    event_sub_ = get_node()->create_subscription<std_msgs::msg::String>(
+        "~/event", 10, [this](const std_msgs::msg::String& msg) {
+          const auto e = parse_event(msg.data);
+          if (!e) {
+            RCLCPP_WARN(get_node()->get_logger(), "unknown event '%s'", msg.data.c_str());
+          } else if (!event_queue_.push(*e)) {
+            RCLCPP_WARN(get_node()->get_logger(), "event queue full, dropped '%s'",
+                        msg.data.c_str());
+          }
+        });
+    cmd_sub_ = get_node()->create_subscription<geometry_msgs::msg::Twist>(
+        "~/cmd_vel", 10, [this](const geometry_msgs::msg::Twist& msg) {
+          cmd_box_.set(
+              [&](forrest_core::Command& c) { c = {msg.linear.x, msg.linear.y, msg.angular.z}; });
+        });
+
+    obs_msg_.data.assign(forrest_core::kObsDim, 0.0f);
+    obs_pub_ =
+        std::make_unique<realtime_tools::RealtimePublisher<std_msgs::msg::Float32MultiArray>>(
+            get_node()->create_publisher<std_msgs::msg::Float32MultiArray>(
+                "~/debug/observation", rclcpp::SensorDataQoS()));
+
   } catch (const std::exception& e) {
     RCLCPP_ERROR(log, "on_configure failed: %s", e.what());
     return CallbackReturn::ERROR;
@@ -184,7 +223,7 @@ CallbackReturn PolicyController::on_configure(const rclcpp_lifecycle::State&) {
 }
 
 CallbackReturn PolicyController::on_activate(const rclcpp_lifecycle::State& /*previous_state*/) {
-  const std::size_t n_states = 2 * forrest_core::kNumObsJoints + 7;
+  const std::size_t n_states = 2 * forrest_core::kNumObsJoints + 7 + 5;
   if (state_interfaces_.size() != n_states ||
       command_interfaces_.size() != forrest_core::kNumActions) {
     RCLCPP_ERROR(
@@ -200,6 +239,11 @@ CallbackReturn PolicyController::on_activate(const rclcpp_lifecycle::State& /*pr
   gait_clock_->reset(0.0);
 
   state_machine_ = StateMachine{};
+  prev_mode_ = state_machine_.mode();
+  Event stale;
+  while (event_queue_.pop(stale)) {
+  }  // events sent while inactive don't count
+  cmd_ = {};
 
   return CallbackReturn::SUCCESS;
 }
@@ -211,18 +255,38 @@ CallbackReturn PolicyController::on_deactivate(const rclcpp_lifecycle::State& /*
 
 return_type PolicyController::update(const rclcpp::Time& /*time*/, const rclcpp::Duration& period) {
   const auto state = read_robot_state();
+  const auto& log = get_node()->get_logger();
+
+  // Operator input, handed over by the subscription callbacks.
+  Event e;
+  while (event_queue_.pop(e)) {
+    if (!state_machine_.handle(e)) {
+      RCLCPP_INFO(log, "event %s ignored in mode %s", StateMachine::to_string(e).data(),
+                  StateMachine::to_string(state_machine_.mode()).data());
+    }
+  }
+  if (const auto c = cmd_box_.try_get()) {
+    cmd_ = *c;
+  }
+
+  if (state_machine_.mode() != prev_mode_) {
+    RCLCPP_INFO(log, "mode %s -> %s", StateMachine::to_string(prev_mode_).data(),
+                StateMachine::to_string(state_machine_.mode()).data());
+    on_mode_entered(state_machine_.mode(), state);
+    prev_mode_ = state_machine_.mode();
+  }
 
   switch (state_machine_.mode()) {
     case Mode::Policy:
       if (!run_policy_step(state, period.seconds())) {
-        RCLCPP_ERROR_THROTTLE(get_node()->get_logger(), *get_node()->get_clock(), 1000,
+        RCLCPP_ERROR_THROTTLE(log, *get_node()->get_clock(), 1000,
                               "policy output not finite: keeping last targets, going to Fault");
         state_machine_.handle(Event::LimitViolation);
       }
       write_targets();
       break;
 
-    // TODO: Homing / Stand ramp to a pose; Fault / Damp latch position on entry.
+    // TODO: Homing / Stand ramp to a pose. Until then they keep the targets latched on entry.
     case Mode::Init:
     case Mode::Homing:
     case Mode::Stand:
@@ -253,18 +317,26 @@ forrest_core::RobotState PolicyController::read_robot_state() const {
     s.qd[i] = state_interfaces_[2 * i + 1].get_optional().value_or(NAN);
   }
 
-  s.foot_contact = {false, false};
+  s.lin_vel_body = {state_interfaces_[47].get_optional().value_or(NAN),
+                    state_interfaces_[48].get_optional().value_or(NAN),
+                    state_interfaces_[49].get_optional().value_or(NAN)};
+
+  s.foot_contact = {state_interfaces_[50].get_optional().value_or(0.0) > 0.5,
+                    state_interfaces_[51].get_optional().value_or(0.0) > 0.5};
 
   return s;
 }
 
 bool PolicyController::run_policy_step(const forrest_core::RobotState& state, double dt) {
-  const auto cmd = forrest_core::Command{};  // TODO: from cmd_vel; zero = stand still
+  const auto& cmd = cmd_;
 
   gait_clock_->step(dt, cmd);
 
   const auto obs = obs_builder_->build(state, cmd, last_action_, gait_clock_->sin_cos());
   const auto action = policy_->infer(obs);
+
+  std::copy(obs.begin(), obs.end(), obs_msg_.data.begin());
+  (void)obs_pub_->try_publish(obs_msg_);
 
   // NaN/Inf must never reach the drives.
   for (float a : action) {
@@ -292,9 +364,28 @@ void PolicyController::write_targets() {
 
 void PolicyController::hold_position(const forrest_core::RobotState& state) {
   for (std::size_t k = 0; k < forrest_core::kNumActions; ++k) {
-    targets_[k] = state.q[action_to_obs_[k]];
+    const double q = state.q[action_to_obs_[k]];
+    if (std::isfinite(q)) {
+      targets_[k] = q;  // a failed reading keeps that joint's previous target
+    }
   }
   write_targets();
+}
+
+void PolicyController::on_mode_entered(Mode mode, const forrest_core::RobotState& state) {
+  switch (mode) {
+    case Mode::Policy:
+      last_action_.fill(0.0f);  // fresh start, like a training episode
+      gait_clock_->reset(0.0);
+      break;
+    case Mode::Init:
+    case Mode::Homing:
+    case Mode::Stand:
+    case Mode::Fault:
+    case Mode::Damp:
+      hold_position(state);  // latch where the robot is now
+      break;
+  }
 }
 
 }  // namespace forrest_controllers

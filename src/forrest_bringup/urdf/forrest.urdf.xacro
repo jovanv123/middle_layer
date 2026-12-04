@@ -1,5 +1,10 @@
 <?xml version="1.0" ?>
-<robot name="forrest_isaac">
+<robot name="forrest_isaac" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+<!-- Which hardware the <ros2_control> block below uses: mock | sim | real -->
+<xacro:arg name="hardware" default="mock"/>
+<!-- sim only: fill base_state with the simulator's true values (a perfect estimator) instead of 0 -->
+<xacro:arg name="ground_truth_estimate" default="false"/>
 
 <material name="silver">
   <color rgba="0.7 0.7 0.7 1.0"/>
@@ -721,8 +726,18 @@
 <ros2_control name="forrest_hardware" type="system">
 
   <hardware>
-    <plugin>mock_components/GenericSystem</plugin>
-    <!-- <plugin>forrest_hardware/ForrestSystem</plugin> -->
+    <xacro:if value="${'$(arg hardware)' == 'mock'}">
+      <plugin>mock_components/GenericSystem</plugin>
+    </xacro:if>
+    <xacro:if value="${'$(arg hardware)' == 'sim'}">
+      <!-- MuJoCo through forrest_sim/scripts/sim_bridge.py -->
+      <plugin>forrest_sim/SimSystem</plugin>
+      <param name="state_timeout_s">120</param>
+      <param name="ground_truth_estimate">$(arg ground_truth_estimate)</param>
+    </xacro:if>
+    <xacro:if value="${'$(arg hardware)' == 'real'}">
+      <plugin>forrest_hardware/ForrestSystem</plugin>
+    </xacro:if>
   </hardware>
 
   <!-- ===== Actuated joints (8), in policy order (ACTION_JOINTS in env.py) =====
@@ -919,6 +934,18 @@
     <state_interface name="linear_acceleration.z"/>
     <!-- TODO: add an imu_link at the real mounting pose (question 18) and use it here. -->
     <param name="frame_id">base_assy_v2_1</param>
+  </sensor>
+
+  <!-- ===== Base state (torso) =====
+       linear_velocity (body frame) -> obs[0:3], contact (1 = on the ground) -> obs[62:64].
+       Not a physical sensor yet: on the robot an estimator provides the velocity (see
+       POLICY_DEBUG.md); in the sim, SimSystem gives the true values with ground_truth_estimate. -->
+  <sensor name="base_state">
+    <state_interface name="linear_velocity.x"><param name="initial_value">0.0</param></state_interface>
+    <state_interface name="linear_velocity.y"><param name="initial_value">0.0</param></state_interface>
+    <state_interface name="linear_velocity.z"><param name="initial_value">0.0</param></state_interface>
+    <state_interface name="contact.left"><param name="initial_value">0.0</param></state_interface>
+    <state_interface name="contact.right"><param name="initial_value">0.0</param></state_interface>
   </sensor>
 
 </ros2_control>

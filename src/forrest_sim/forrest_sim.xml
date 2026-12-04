@@ -1,0 +1,7 @@
+<library path="forrest_sim">
+  <class name="forrest_sim/SimSystem"
+         type="forrest_sim::SimSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>Connects ros2_control to sim_bridge.py: joint/IMU states from the simulator, joint position targets to it.</description>
+  </class>
+</library>
