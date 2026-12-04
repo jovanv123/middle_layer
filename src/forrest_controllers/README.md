@@ -1,30 +1,35 @@
 # forrest_controllers
 
-ros2_control controller `forrest_controllers/PolicyController` and its safety state machine.
+This package contains `PolicyController`, the ros2_control controller that runs the walking policy,
+and the state machine that decides when it is allowed to.
 
-**Every cycle (`update`)**: read state interfaces → `RobotState` → observation → ONNX policy →
-`targets = default_pos + action_scale * clamp(action)` → position command interfaces.
+Every control cycle the controller reads the sensor values from its state interfaces, builds the
+observation with `forrest_core`, runs the policy and turns the eight actions into joint position
+targets (default pose plus action times scale), which it writes to its command interfaces.
 
-**Lifecycle**
-- `on_init`: declares parameters.
-- `on_configure`: reads and validates them (`controllers.yaml`), loads the policy.
-- activation: the controller manager connects the interfaces listed by
-  `state_interface_configuration()` (20 joints × position/velocity, IMU orientation and
-  angular velocity, plus the `base_state` sensor: torso linear velocity and 2 foot contacts: 52) and `command_interface_configuration()` (8 joint positions).
-- `on_activate`: checks the interface counts, holds the current position, resets the policy memory.
+The controller follows the usual ros2_control lifecycle. When it is loaded it declares its
+parameters. When it is configured it reads them from `forrest_bringup/config/controllers.yaml`,
+checks that they make sense and loads the policy. When it is activated, the controller manager
+connects it to the hardware's interfaces: 52 state interfaces (position and velocity of the 20
+observed joints, IMU orientation and angular velocity, and the `base_state` sensor with torso
+velocity and foot contacts) and the eight position commands. On activation the controller checks
+that it got all of them, latches the current joint positions as its targets and resets the policy's
+memory.
 
-**State machine** (`state_machine.cpp`, transition table at the top): `Init → Homing → Stand →
-Policy`, any → `Damp`/`Fault`; for now `Start` goes straight from `Init` to `Policy`. The policy
-only runs in `Policy`; every other mode latches the measured position on entry and holds it.
-A non-finite policy output is never written and raises `LimitViolation`.
+The state machine starts in `Init`. The intended sequence is `Init`, then `Homing` to move slowly
+into the start pose, then `Stand`, and finally `Policy`. The homing and standing ramps are not
+written yet, so for now a `Start` event goes straight from `Init` to `Policy`. From any mode, an
+`EStop` leads to `Damp` and a fault leads to `Fault`; `Reset` brings it back to `Init`. The policy
+only runs in `Policy`. Every other mode latches the measured joint positions when it is entered and
+holds them. If the policy ever outputs something that isn't a finite number, it is not sent to the
+drives and the controller switches to `Fault`. The full transition table is at the top of
+`state_machine.cpp`.
 
-**Operator input** (topics of the controller node):
-- `~/event` (`std_msgs/String`): an event name, e.g. `Start`, `EStop`, `Reset`.
-- `~/cmd_vel` (`geometry_msgs/Twist`): `linear.x/y` and `angular.z` → the policy's command.
-- out: `~/debug/observation` (`std_msgs/Float32MultiArray`): the 64 values fed to the policy.
+Operators talk to the controller over two topics. `~/event` takes the name of an event as a string,
+such as `Start`, `EStop` or `Reset`. `~/cmd_vel` takes a speed command (forward, sideways and
+turning). Both arrive outside the real-time loop, so they are handed over through a lock-free
+queue and a real-time-safe box and picked up at the start of the next cycle. For debugging, the
+controller publishes the observation it feeds the policy on `~/debug/observation`.
 
-The callbacks hand the values to `update()` through a lock-free queue (events) and a
-`RealtimeThreadSafeBox` (command), so the real-time loop never blocks.
-
-Parameters: see `forrest_bringup/config/controllers.yaml`. `model_path` accepts
-`package://<pkg>/<path>` or an absolute path.
+The parameters are documented in `controllers.yaml`. The model path can be absolute or of the form
+`package://<package>/<path>`.

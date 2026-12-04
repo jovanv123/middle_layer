@@ -19,7 +19,7 @@ struct ObsLayout {
   static constexpr std::size_t joint_pos = 12;    // kNumObsJoints
   static constexpr std::size_t joint_vel = 32;    // kNumObsJoints
   static constexpr std::size_t prev_action = 52;  // kNumActions
-  static constexpr std::size_t clock = 60;        // 2 (sin, cos)
+  static constexpr std::size_t clock = 60;        // 2 
   static constexpr std::size_t contacts = 62;     // 2
 };
 
@@ -28,18 +28,18 @@ using Observation = std::array<float, kObsDim>;
 using Action = std::array<float, kNumActions>;  // raw network output
 
 struct Command {
-  double vx = 0.0;        // [m/s], body frame
-  double vy = 0.0;        // [m/s]
-  double yaw_rate = 0.0;  // [rad/s]
+  double vx = 0.0;        
+  double vy = 0.0;        
+  double yaw_rate = 0.0;  
 };
 
 struct RobotState {
   Vec3 lin_vel_body{};
   Vec3 ang_vel_body{};
-  Vec3 gravity_body{};                     // unit vector
-  std::array<double, kNumObsJoints> q{};   // [rad] raw; build() subtracts the offset
-  std::array<double, kNumObsJoints> qd{};  // [rad/s]
-  std::array<bool, 2> foot_contact{};      // left, right
+  Vec3 gravity_body{};                     
+  std::array<double, kNumObsJoints> q{};   
+  std::array<double, kNumObsJoints> qd{};  
+  std::array<bool, 2> foot_contact{};      
 };
 
 class GaitClock {

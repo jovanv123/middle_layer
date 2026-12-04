@@ -22,7 +22,7 @@
 
 namespace forrest_controllers {
 
-using JointTargets = std::array<double, forrest_core::kNumActions>;  // [rad], action order
+using JointTargets = std::array<double, forrest_core::kNumActions>; 
 
 class PolicyController : public controller_interface::ControllerInterface {
  public:
@@ -42,7 +42,7 @@ class PolicyController : public controller_interface::ControllerInterface {
 
  private:
   forrest_core::RobotState read_robot_state() const;
-  // Returns false (targets_ untouched) if the policy output is not finite.
+  
   bool run_policy_step(const forrest_core::RobotState& state, double dt);
   void write_targets();
   void hold_position(const forrest_core::RobotState& state);

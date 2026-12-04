@@ -5,8 +5,9 @@
 //                state_timeout_s and ground_truth_estimate.
 // on_configure   creates its own node + executor thread with the subscriptions and the publisher.
 // on_activate    waits until the sim has sent joint and IMU data (no NaN states at the start).
-// callbacks      (spin thread) store the newest data in latest_.
-// read           copies latest_ into the state interfaces, without blocking.
+// callbacks      (spin thread) lock mutex_ and write the newest data into latest_.
+// read           tries to lock mutex_ (never waits) and copies latest_ into state_, then
+//                state_ into the state interfaces. If the lock is busy, last cycle's state_ is used.
 // write          publishes the position commands on <prefix>/joint_commands.
 //
 // SimState::sensor layout:
@@ -61,6 +62,7 @@ CallbackReturn SimSystem::on_init(
   const auto log = rclcpp::get_logger("forrest_sim");
   const auto& hw_params = info.hardware_parameters;
 
+  // Read hardware parameters
   if (hw_params.count("topic_prefix")) {
     topic_prefix_ = hw_params.at("topic_prefix");
   }
@@ -72,6 +74,7 @@ CallbackReturn SimSystem::on_init(
     ground_truth_estimate_ = v == "true" || v == "1";
   }
 
+  // Validate and store joint interfaces
   for (const auto& joint : info.joints) {
     if (!joint.state_interfaces.empty()) {
       joint_names_.push_back(joint.name);
@@ -93,6 +96,7 @@ CallbackReturn SimSystem::on_init(
     return CallbackReturn::ERROR;
   }
 
+  // Validate and store sensor interfaces
   for (const auto& sensor : info.sensors) {
     for (const auto& iface : sensor.state_interfaces) {
       const auto it = std::find(kSensorNames.begin(), kSensorNames.end(), iface.name);
@@ -106,16 +110,18 @@ CallbackReturn SimSystem::on_init(
     }
   }
 
+  // Initialize command message with joint names and zero positions
   cmd_msg_.name = cmd_joints_;
   cmd_msg_.position.assign(cmd_joints_.size(), 0.0);
 
+  // Initialize state with NaNs for joints and sensors
   state_.q.fill(kNaN);
   state_.qd.fill(kNaN);
   state_.sensor.fill(kNaN);
   for (std::size_t i = 10; i < kSensorValues; ++i) {
     state_.sensor[i] = 0.0;
   }
-  latest_.set([this](SimState& s) { s = state_; });
+  latest_ = state_;
 
   RCLCPP_INFO(log, "%zu state joints, %zu commanded joints, %zu sensor interfaces, topics %s/*%s",
               joint_names_.size(), cmd_joints_.size(), sensor_ifaces_.size(), topic_prefix_.c_str(),
@@ -162,8 +168,10 @@ CallbackReturn SimSystem::on_activate(const rclcpp_lifecycle::State& /*previous_
 
   while (rclcpp::ok()) {
     bool ready = false;
-    latest_.set(
-        [&](SimState& s) { ready = s.joints_valid && (sensor_ifaces_.empty() || s.imu_valid); });
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ready = latest_.joints_valid && (sensor_ifaces_.empty() || latest_.imu_valid);
+    }
     if (ready) {
       RCLCPP_INFO(log, "receiving simulator data");
       return CallbackReturn::SUCCESS;
@@ -186,63 +194,68 @@ CallbackReturn SimSystem::on_activate(const rclcpp_lifecycle::State& /*previous_
 }
 
 void SimSystem::on_joint_states(const sensor_msgs::msg::JointState& msg) {
-  latest_.set([&](SimState& s) {
-    for (std::size_t j = 0; j < joint_names_.size(); ++j) {
-      s.q[j] = kNaN;
-      s.qd[j] = kNaN;
+  std::lock_guard<std::mutex> lock(mutex_);
 
-      const auto it = std::find(msg.name.begin(), msg.name.end(), joint_names_[j]);
-      if (it == msg.name.end()) {
-        continue;
-      }
-      const auto k = static_cast<std::size_t>(it - msg.name.begin());
-      if (k < msg.position.size()) {
-        s.q[j] = msg.position[k];
-      }
-      if (k < msg.velocity.size()) {
-        s.qd[j] = msg.velocity[k];
-      }
+  for (std::size_t j = 0; j < joint_names_.size(); ++j) {
+    latest_.q[j] = kNaN;
+    latest_.qd[j] = kNaN;
+
+    const auto it = std::find(msg.name.begin(), msg.name.end(), joint_names_[j]);
+    if (it == msg.name.end()) {
+      continue;
     }
-    s.joints_valid = true;
-  });
+    const auto k = static_cast<std::size_t>(it - msg.name.begin());
+    if (k < msg.position.size()) {
+      latest_.q[j] = msg.position[k];
+    }
+    if (k < msg.velocity.size()) {
+      latest_.qd[j] = msg.velocity[k];
+    }
+  }
+  latest_.joints_valid = true;
 }
 
 void SimSystem::on_imu(const sensor_msgs::msg::Imu& msg) {
-  latest_.set([&](SimState& s) {
-    s.sensor[0] = msg.orientation.x;
-    s.sensor[1] = msg.orientation.y;
-    s.sensor[2] = msg.orientation.z;
-    s.sensor[3] = msg.orientation.w;
-    s.sensor[4] = msg.angular_velocity.x;
-    s.sensor[5] = msg.angular_velocity.y;
-    s.sensor[6] = msg.angular_velocity.z;
-    s.sensor[7] = msg.linear_acceleration.x;
-    s.sensor[8] = msg.linear_acceleration.y;
-    s.sensor[9] = msg.linear_acceleration.z;
-    s.imu_valid = true;
-  });
+  std::lock_guard<std::mutex> lock(mutex_);
+
+  latest_.sensor[0] = msg.orientation.x;
+  latest_.sensor[1] = msg.orientation.y;
+  latest_.sensor[2] = msg.orientation.z;
+  latest_.sensor[3] = msg.orientation.w;
+  latest_.sensor[4] = msg.angular_velocity.x;
+  latest_.sensor[5] = msg.angular_velocity.y;
+  latest_.sensor[6] = msg.angular_velocity.z;
+  latest_.sensor[7] = msg.linear_acceleration.x;
+  latest_.sensor[8] = msg.linear_acceleration.y;
+  latest_.sensor[9] = msg.linear_acceleration.z;
+  latest_.imu_valid = true;
 }
 
 void SimSystem::on_base_twist(const geometry_msgs::msg::TwistStamped& msg) {
-  latest_.set([&](SimState& s) {
-    s.sensor[10] = msg.twist.linear.x;
-    s.sensor[11] = msg.twist.linear.y;
-    s.sensor[12] = msg.twist.linear.z;
-  });
+  std::lock_guard<std::mutex> lock(mutex_);
+
+  latest_.sensor[10] = msg.twist.linear.x;
+  latest_.sensor[11] = msg.twist.linear.y;
+  latest_.sensor[12] = msg.twist.linear.z;
 }
 
 void SimSystem::on_foot_contacts(const std_msgs::msg::Float64MultiArray& msg) {
   if (msg.data.size() != 2) {
     return;
   }
-  latest_.set([&](SimState& s) {
-    s.sensor[13] = msg.data[0];
-    s.sensor[14] = msg.data[1];
-  });
+  std::lock_guard<std::mutex> lock(mutex_);
+
+  latest_.sensor[13] = msg.data[0];
+  latest_.sensor[14] = msg.data[1];
 }
 
 return_type SimSystem::read(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
-  (void)latest_.try_get([this](const SimState& s) { state_ = s; });
+  // Real-time loop: never wait for the lock. If a callback holds it, keep last cycle's state_.
+  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  if (lock.owns_lock()) {
+    state_ = latest_;
+  }
+  lock.unlock();
 
   for (std::size_t j = 0; j < joint_names_.size(); ++j) {
     set_state(pos_names_[j], state_.q[j]);

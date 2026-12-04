@@ -938,8 +938,8 @@
 
   <!-- ===== Base state (torso) =====
        linear_velocity (body frame) -> obs[0:3], contact (1 = on the ground) -> obs[62:64].
-       Not a physical sensor yet: on the robot an estimator provides the velocity (see
-       POLICY_DEBUG.md); in the sim, SimSystem gives the true values with ground_truth_estimate. -->
+       Not a physical sensor yet: on the robot an estimator has to provide the velocity; in the
+       sim, SimSystem gives the true values with ground_truth_estimate. -->
   <sensor name="base_state">
     <state_interface name="linear_velocity.x"><param name="initial_value">0.0</param></state_interface>
     <state_interface name="linear_velocity.y"><param name="initial_value">0.0</param></state_interface>

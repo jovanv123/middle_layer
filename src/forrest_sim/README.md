@@ -1,68 +1,65 @@
 # forrest_sim
 
-MuJoCo simulation of Forrest, connected to the real middle-layer stack: the same URDF,
-controllers and policy as on the robot, with MuJoCo in place of the hardware.
+This package puts a MuJoCo simulation of Forrest in place of the hardware. Everything above the
+hardware stays exactly as it would be on the robot: the same URDF, the same controllers, the same
+policy. That makes the simulation a test of the real software, not of a separate copy.
 
-```
-sim_bridge.py (MuJoCo, viewer, keys)  ── /forrest_sim/joint_states, /forrest_sim/imu ──►  SimSystem (ros2_control)
-                                      ◄── /forrest_sim/joint_commands ─────────────────   └► policy_controller
-   keys ── /policy_controller/event, /policy_controller/cmd_vel ──────────────────────────────►┘
-```
+It consists of two parts that talk to each other over ROS topics.
 
-- **`scripts/sim_bridge.py`**: runs the **training simulator** (`forrest_mujoco`'s `ForrestEnv`,
-  MuJoCo Warp on the CPU, motor model and tendon switching included), configured from the policy's
-  `env_cfg.json`, without training randomization. It does **not** run the policy: it applies the
-  joint targets it receives and publishes the sensor data, plus ground truth (body velocity, foot
-  contacts) under `/forrest_sim/ground_truth/*` for debugging.
-- **`SimSystem`** (`forrest_sim/SimSystem`): the ros2_control hardware plugin that turns those
-  topics into state interfaces (joints, `imu`, and `base_state` from the ground truth if the URDF
-  param `ground_truth_estimate` is true) and the position commands into `/forrest_sim/joint_commands`. It
-  waits up to `state_timeout_s` (URDF param) for the simulator before activating.
+`scripts/sim_bridge.py` runs the physics. It uses the training simulator from the Forrest monorepo,
+including the motor model and the tendon switching, and builds the robot from the policy's
+`env_cfg.json`, but without the randomization used during training. It does not run the policy
+itself. Every 20 ms it applies the joint targets it has received, advances the simulation and
+publishes the joint states and IMU data. It also publishes the true torso velocity and foot
+contacts, both for the controller (if asked to) and under `/forrest_sim/ground_truth/` for
+comparison. The bridge also provides the viewer window and the keyboard controls.
 
-## Run
+`SimSystem` is the ros2_control hardware plugin on the other side. It subscribes to the bridge's
+topics, stores the newest values under a mutex, and copies them into the state interfaces in every
+`read()`. In `write()` it sends the controller's position targets back to the bridge. When it is
+activated it waits until the simulator is actually sending data, so the controllers never start on
+empty values.
 
-The bridge needs `forrest_mujoco` (the monorepo's MuJoCo package, with MuJoCo Warp and torch),
-which is not a ROS package. Point the launch file at a Python that has it:
+## Running it
+
+The bridge needs the monorepo's simulator, which is a Python package and not part of ROS. The main
+README explains how to set it up and how to point `FORREST_SIM_PYTHON` at it. Then:
 
 ```bash
-export FORREST_SIM_PYTHON=~/Documents/RoboTUM/.venvs/forrest-monorepo/bin/python   # or sim_python:=...
-ros2 launch forrest_bringup forrest.launch.py sim:=true            # headless:=true for no viewer
+ros2 launch forrest_bringup forrest.launch.py sim:=true ground_truth_estimate:=true
 ```
 
-More launch options: `ground_truth_estimate:=true` fills the `base_state` sensor (torso linear
-velocity, foot contacts) with the true values from the sim, a perfect estimator (default: 0); `cmd_vx:=1.0` sets the initial speed
-command.
+The robot starts paused in the training start pose. Click into the window and press `S` to send
+the `Start` event and start the physics. The up and down arrows change the forward speed command
+in steps of 0.2 m/s, left and right change the turning rate, and `C` sets the command back to zero.
+If the robot falls, press `Backspace`: it puts the robot back into the start pose, pauses the
+physics and returns the controller to `Init`, so you can press `S` again. `Space` is an emergency
+stop. `X` sends the `Reset` event, which takes the controller out of `Fault` or `Damp` but does not
+move the robot. `P` pauses and resumes the physics, and `G` and `H` enable and disable the policy.
+Most letter keys also toggle one of MuJoCo's display options, so pressing a key twice undoes that.
 
-**Sim time** (`sim_time:=true`, the default in sim mode): the bridge publishes `/clock`, +20 ms per
-physics step, and `ros2_control_node` and `robot_state_publisher` run with `use_sim_time`. So the
-controller does one update per physics step even if the sim runs slower than real time, and
-`update()` gets sim time. The clock keeps ticking while the physics is paused, so controllers still
-activate and events are still handled. It paces the controller, but isn't strict lockstep: a state
-message can occasionally arrive one step late, within the delay the policy was trained with. `tools/sim_experiment.py` runs a whole headless test and reports if the robot fell.
-
-The robot starts paused at the training start pose. Keys in the viewer:
-
-| Key | Does |
-|---|---|
-| `S` | event `Start` (and starts the physics) |
-| `G` / `H` | `EnablePolicy` / `DisablePolicy` |
-| `Space` | `EStop` |
-| `X` | `Reset` event: Fault / Damp → Init (does **not** move the robot) |
-| `Backspace` | robot back to the start pose, paused; controller back to `Init` (then `S`) |
-| `P` | pause / resume the physics |
-| `↑` `↓` | forward speed command ±0.2 m/s |
-| `←` `→` | yaw rate command ±0.1 rad/s |
-| `C` | zero the velocity command |
-
-Most letters also toggle a MuJoCo rendering flag; press again to toggle it back. Without the
-viewer, send the same events from a terminal:
+Without the window (`headless:=true`) you send the same events from a terminal:
 
 ```bash
 ros2 topic pub --once /policy_controller/event std_msgs/msg/String "data: Start"
 ```
 
-## Known limitation
+## How close it is to the real robot
 
-The policy needs the torso linear velocity (obs 0–2), which the controller does not have yet (no
-sensor or estimator), so it is fed as 0 and the robot falls within a few seconds. With
-`ground_truth_estimate:=true` it stands and walks. Details: [`POLICY_DEBUG.md`](../../POLICY_DEBUG.md).
+The simulated sensors are exact by default. `sensor_noise:=1.0` adds noise of the same kind and size
+the policy saw in training: small errors on the joint readings, the gyro and the orientation, a
+noisy and slightly biased torso velocity, and occasionally a wrong foot contact reading. The
+ground-truth topics always stay exact.
+
+The controller runs on the simulator's clock by default. The bridge publishes `/clock`, and the
+controller manager does one update for every 20 ms of simulated time, even when the simulation runs
+slower than real time. The clock keeps running while the physics is paused, so the controllers can
+still start and react to events. It is not strict lockstep, though: now and then a sensor message
+arrives one step late. The policy was trained with delays like that, so it doesn't matter.
+
+The one thing that doesn't carry over to the robot is the torso velocity. In the simulation it is
+read straight from the physics when `ground_truth_estimate:=true`. On the robot nothing measures it
+directly, and without it (the default here) the robot falls after a few seconds.
+
+To test without a window, `tools/sim_experiment.py` starts the whole stack, sends `Start`, and
+reports whether the robot stayed up.

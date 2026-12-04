@@ -1,110 +1,156 @@
 # Forrest middle layer
 
-ROS 2 (Jazzy) + ros2_control stack that runs Forrest's trained RL locomotion policy on the robot.
-Every control cycle (50 Hz) it reads the sensors, builds the policy observation, runs the ONNX
-policy and writes **joint position targets**. The drives run the PD loop; there is no torque
-control in here.
+This repository is the layer between Forrest's trained walking policy and the robot. It is a ROS 2
+Jazzy workspace built on ros2_control. Fifty times a second it reads the sensors, turns them into
+the observation the policy was trained on, runs the policy (an ONNX network) and sends the
+resulting joint position targets to the drives. The drives do the actual position control, so
+there is no torque control in here.
 
-```
- hardware (drives, IMU)
-        │ read()                                       ▲ write()
-        ▼                                              │
- forrest_hardware ── state interfaces ──►  forrest_controllers ── command interfaces (position)
-                                           │  read sensors → observation → policy → targets
-                                           ▼
-                                     forrest_core (observation builder + ONNX policy, no ROS)
-```
+The same code runs against three kinds of hardware: a mock that just echoes commands back (for
+quick checks), a MuJoCo simulation of the robot, and eventually the real robot. Which one is used
+is decided at launch time; the controller doesn't know the difference.
 
-## Packages
+## What is in here
 
-| Package | What it is |
-|---|---|
-| [`forrest_core`](src/forrest_core) | Plain C++ library: observation layout, gait clock, ONNX Runtime policy wrapper. No ROS. |
-| [`forrest_hardware`](src/forrest_hardware) | ros2_control hardware plugin (bus ↔ joint space, hip differential). Work in progress. |
-| [`forrest_controllers`](src/forrest_controllers) | ros2_control controller that runs the policy, plus the safety state machine. |
-| [`forrest_sim`](src/forrest_sim) | MuJoCo simulation (the training simulator) with operator keys, as ros2_control hardware. |
-| [`forrest_bringup`](src/forrest_bringup) | URDF with the `<ros2_control>` labels, controller config, launch file. |
+The work is split into five ROS packages under `src/`. `forrest_core` is a plain C++ library
+without any ROS in it: it knows the layout of the policy's observation, keeps the gait clock and
+wraps ONNX Runtime to run the network. `forrest_controllers` contains the ros2_control controller
+that uses that library every cycle, together with a small state machine for starting, stopping and
+fault handling. `forrest_hardware` will become the plugin that talks to the real drives and IMU; it
+is still a set of stubs. `forrest_sim` is the plugin plus a Python bridge that puts the MuJoCo
+simulation in place of the hardware. `forrest_bringup` holds the robot description (URDF), the
+controller configuration and the launch file that ties everything together. Each package has its
+own README with more detail.
 
-Other folders: `models/` (the policy `policy.onnx`, its `golden.csv` test data and the training
-env config `env_cfg.json`),
-`tools/` (ONNX Runtime installer, policy export script).
+Outside `src/`, the `models/` folder contains the exported policy (`policy.onnx`), test data that
+checks the export (`golden.csv`) and the configuration of the simulator the policy was trained in
+(`env_cfg.json`). The `tools/` folder has the scripts to install ONNX Runtime, to export a new
+policy and to run a quick automated test in the simulator.
 
 ## Installation
 
-Requirements: Ubuntu 24.04, [ROS 2 Jazzy](https://docs.ros.org/en/jazzy/Installation.html), `curl`, `python3`.
+You need Ubuntu 24.04 with ROS 2 Jazzy installed. Clone the repository, install the ROS
+dependencies with rosdep, download ONNX Runtime with the included script (it goes into
+`third_party/`, which git ignores), then build and run the tests:
 
 ```bash
-git clone <this repo> middle_layer && cd middle_layer
+git clone -b jovan https://github.com/jovanv123/middle_layer.git && cd middle_layer
 source /opt/ros/jazzy/setup.bash
-
-# 1. ROS dependencies (ros2_control, controllers, ...)
 sudo rosdep init 2>/dev/null; rosdep update
 rosdep install --from-paths src --ignore-src -y
-
-# 2. ONNX Runtime (prebuilt, into third_party/; not tracked by git)
 tools/install_onnxruntime.sh
-
-# 3. Build and test
 colcon build
 colcon test && colcon test-result --verbose
 ```
 
-## Run
+That is enough to run everything on mock hardware.
+
+### Setting up the simulation
+
+The simulation is not a separate copy of the robot model. It runs the exact simulator the policy
+was trained in, which lives in the Forrest monorepo (`The-RoboTUM/Forrest`, private to RoboTUM
+members). So you need a checkout of that repository and its Python environment. A normal CPU is
+enough; you don't need a GPU.
+
+Clone the monorepo next to this one and set up its virtual environment as its own README
+describes. Two things matter here. The environment has to use Python 3.12, because the bridge
+imports both the simulator and ROS Jazzy's Python libraries, and those are built for 3.12 (this is
+the default `python3` on Ubuntu 24.04). And the packages have to be installed in editable mode
+(`-e`), because the simulator configuration refers to model files inside that checkout.
+
+```bash
+git clone https://github.com/The-RoboTUM/Forrest.git monorepo && cd monorepo
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e "./tendons[viz]" -e "./mujoco[mesh,dev]"
+forrest-decimate-meshes
+deactivate && cd ..
+```
+
+Then tell the launch file which Python to use. It's easiest to put this line in your `~/.bashrc`:
+
+```bash
+export FORREST_SIM_PYTHON=$HOME/<path>/monorepo/.venv/bin/python
+```
+
+To check that it all works without opening a window, run the automated test from the
+`middle_layer` folder. It starts the whole stack, lets the robot walk at 1 m/s for 15 seconds and
+should report that it stayed up:
+
+```bash
+source install/setup.bash
+python3 tools/sim_experiment.py --seconds 15 --cmd-vx 1.0 --ground-truth-estimate
+```
+
+## Running it
+
+On mock hardware:
 
 ```bash
 source install/setup.bash
 ros2 launch forrest_bringup forrest.launch.py
 ```
 
-This starts the robot with **mock hardware** (`mock_components/GenericSystem`: commands are echoed
-back as measured positions) and activates `joint_state_broadcaster`, `imu_sensor_broadcaster` and
-`policy_controller`. Check with:
-
-```bash
-ros2 control list_controllers          # all three: active
-ros2 control list_hardware_interfaces  # the 8 position commands: [claimed]
-ros2 topic echo /joint_states
-```
-
-The policy controller starts in `Init` and holds the current pose. Send events to switch modes,
-e.g. `Start` (Init → Policy):
+This starts the controller manager with the mock hardware and activates three controllers: the
+joint state broadcaster, the IMU broadcaster and the policy controller. `ros2 control
+list_controllers` should show all three as active. The policy controller starts in its `Init` mode
+and simply holds the current pose until it receives a `Start` event:
 
 ```bash
 ros2 topic pub --once /policy_controller/event std_msgs/msg/String "data: Start"
 ```
 
-### In MuJoCo
+In the simulation:
 
 ```bash
-export FORREST_SIM_PYTHON=<python with forrest_mujoco>   # e.g. the monorepo venv
-ros2 launch forrest_bringup forrest.launch.py sim:=true
+ros2 launch forrest_bringup forrest.launch.py sim:=true ground_truth_estimate:=true
 ```
 
-Runs the training simulator as the hardware, with operator keys in the viewer (`S` = Start,
-`Space` = EStop, arrows = speed command, ...). See [`forrest_sim`](src/forrest_sim).
+A MuJoCo window opens with the robot paused in its start pose. Once the terminal shows the
+controllers as active, click into the window and press `S` to start; the arrow keys change the
+speed and turning command. The `forrest_sim` README lists all keys.
+
+The launch file takes a few more arguments in simulation. `ground_truth_estimate:=true` gives the
+controller the robot's true torso velocity and foot contacts; without it those values are zero,
+which is the situation on the real robot today (see "Status" below for why that matters).
+`sensor_noise:=1.0` adds the same sensor noise the policy saw during training (`2.0` doubles it).
+`headless:=true` runs without the window, in which case you send events with `ros2 topic pub` as
+above. `cmd_vx:=1.0` starts with a forward speed command. Finally, by default the controller runs
+on the simulator's clock, so it does exactly one update per simulated step even if the simulation
+runs slower than real time; `sim_time:=false` switches back to the wall clock.
 
 ## Updating the policy
 
+When a new policy is trained, export it from its folder in the monorepo with the simulator's
+Python and rebuild:
+
 ```bash
-<python with forrest_mujoco installed> tools/export_policy.py <path>/policies/<name>
-colcon build --packages-select forrest_core   # installs the new models/policy.onnx
+$FORREST_SIM_PYTHON tools/export_policy.py <monorepo>/mujoco/policies/<name>
+colcon build
 ```
 
-`export_policy.py` writes `models/policy.onnx`, `models/golden.csv` and `models/env_cfg.json`; the
-`forrest_core` test checks that ONNX Runtime reproduces PyTorch's outputs.
+The export writes the network, the test data and the simulator configuration into `models/`. The
+`forrest_core` test then checks that ONNX Runtime gives the same outputs as PyTorch. If the new
+policy uses a different observation layout or different joint scales, `controllers.yaml` has to be
+updated as well.
 
 ## Status
 
-Working: policy inference (golden test passes), observation building (gait clock, projected
-gravity), state machine with operator events and `cmd_vel`, the full loop in MuJoCo.
+The whole loop works: the observation matches the training simulator exactly, the policy runs, the
+state machine reacts to events and speed commands, and in the simulation the robot stands and walks
+through this stack.
 
-Open:
-- **torso linear velocity** (obs 0–2) has no estimator yet and is fed as 0, so the robot falls
-  within a few seconds. With the true velocity the same stack walks. See
-  [`POLICY_DEBUG.md`](POLICY_DEBUG.md).
-- Homing / Stand ramps (`forrest_controllers`), observation tests (`forrest_core`)
-- `ForrestSystem` and the hip transmission (`forrest_hardware`)
+The main open problem is the torso's linear velocity. The policy uses it as an input, but no sensor
+measures it directly, and there is no estimator for it yet, so it is fed as zero. With zero the
+robot falls within a few seconds; with the true value (`ground_truth_estimate:=true`) the same
+stack walks fine, also with training-level sensor noise. Either someone writes a velocity estimator
+(usually leg odometry combined with the IMU in a Kalman filter) that fills the `base_state` sensor,
+or the policy is retrained without that input.
+
+Also still to do: the Homing and Stand ramps in the controller, tests for the observation code, and
+the real hardware plugin with the hip transmission.
 
 ## Code style
 
-`.clang-format` (Google style, 100 columns). Format with your IDE or `clang-format -i <file>`.
+The C++ code follows the `.clang-format` in the repository root (Google style, 100 columns). Format
+with your editor or `clang-format -i <file>`.

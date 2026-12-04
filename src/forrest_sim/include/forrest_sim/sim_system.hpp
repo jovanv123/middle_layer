@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -12,7 +13,6 @@
 #include "hardware_interface/system_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
-#include "realtime_tools/realtime_thread_safe_box.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
@@ -74,7 +74,8 @@ class SimSystem : public hardware_interface::SystemInterface {
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr cmd_pub_;
 
   // Runtime state
-  realtime_tools::RealtimeThreadSafeBox<SimState> latest_;
+  std::mutex mutex_;
+  SimState latest_;
   SimState state_;
   sensor_msgs::msg::JointState cmd_msg_;
 };
